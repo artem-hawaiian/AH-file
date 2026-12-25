@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>.ah — Audio Image</title>
+<style>
+  :root { color-scheme: dark; }
+  body { font-family: system-ui, sans-serif; background:#111; color:#eee; margin:0; padding:24px; }
+  h1 { font-size:20px; margin:0 0 16px; }
+  .grid { display:grid; grid-template-columns:1fr 1fr; gap:24px; max-width:1100px; }
+  .card { background:#1b1b1b; border:1px solid #2c2c2c; border-radius:12px; padding:16px; }
+  h2 { font-size:15px; margin:0 0 12px; color:#9ad; }
+  label { display:block; font-size:13px; color:#aaa; margin:8px 0 4px; }
+  input[type=file] { width:100%; font-size:13px; }
+  button { background:#2d6cdf; color:#fff; border:0; padding:10px 16px; border-radius:8px; cursor:pointer; font-size:14px; margin-top:12px; }
+  button:disabled { opacity:.5; cursor:not-allowed; }
+  #drop { border:2px dashed #444; border-radius:12px; padding:28px; text-align:center; color:#888; margin-bottom:12px; cursor:pointer; }
+  #drop.hover { border-color:#2d6cdf; color:#9ad; }
+  #viewer img { max-width:100%; border-radius:8px; display:block; cursor:pointer; }
+  #viewer img.playing { box-shadow:0 0 0 2px #2d6cdf; }
+  .meta { font-size:12px; color:#888; margin-top:8px; white-space:pre-wrap; word-break:break-all; }
+  .row { display:flex; gap:8px; }
+  .row > * { flex:1; }
+  .hint { font-size:12px; color:#666; margin-top:8px; }
+</style>
+</head>
+<body>
+<h1>.ah — Audio Image</h1>
+<div class="grid">
+
+  <div class="card">
+    <h2>1. Упаковать</h2>
+    <label>Картинка</label>
+    <input id="imgFile" type="file" accept="image/*">
+    <label>Звук</label>
+    <input id="audFile" type="file" accept="audio/*">
+    <div class="row">
+      <div><label>Заголовок</label><input id="title" type="text" placeholder="Название"></div>
+      <div><label>Автор</label><input id="author" type="text" placeholder="Автор"></div>
+    </div>
+    <label><input id="loop" type="checkbox"> Зацикливать</label>
+    <button id="packBtn" disabled>Собрать .ah</button>
+    <div class="meta" id="packInfo"></div>
+  </div>
+
+  <div class="card">
+    <h2>2. Посмотреть</h2>
+    <div id="drop">Перетащите .ah сюда или нажмите</div>
+    <input id="ahFile" type="file" accept=".ah" hidden>
+    <div id="viewer"></div>
+    <div class="hint" id="hint"></div>
+    <div class="meta" id="viewInfo"></div>
+  </div>
+
+</div>
+<script>
+const $ = id => document.getElementById(id);
+const MAGIC = "AH01";
+
+function setPackState() {
+  $("packBtn").disabled = !($("imgFile").files[0] && $("audFile").files[0]);
+}
+$("imgFile").onchange = setPackState;
+$("audFile").onchange = setPackState;
+
+function guessMime(file, kind) {
+  if (file.type) return file.type;
+  const ext = (file.name.split(".").pop() || "").toLowerCase();
+  const map = {
+    png:"image/png", jpg:"image/jpeg", jpeg:"image/jpeg", webp:"image/webp",
+    gif:"image/gif", avif:"image/avif", bmp:"image/bmp",
+    mp3:"audio/mpeg", ogg:"audio/ogg", wav:"audio/wav",
+    m4a:"audio/mp4", flac:"audio/flac", aac:"audio/aac"
+  };
+  return map[ext] || (kind + "/octet-stream");
+}
+
+$("packBtn").onclick = async () => {
+  const imgF = $("imgFile").files[0];
+  const audF = $("audFile").files[0];
+  if (!imgF || !audF) return;
+
+  const imgBuf = new Uint8Array(await imgF.arrayBuffer());
+  const audBuf = new Uint8Array(await audF.arrayBuffer());
+
+  const header = {
+    v: 1,
+    image: { mime: guessMime(imgF, "image"), name: imgF.name, size: imgBuf.length },
+    audio: { mime: guessMime(audF, "audio"), name: audF.name, size: audBuf.length },
+    meta: { title: $("title").value || "", author: $("author").value || "" },
+    loop: $("loop").checked,
+    created: new Date().toISOString()
+  };
+  const headerBytes = new TextEncoder().encode(JSON.stringify(header));
+
+  const total = 4 + 4 + headerBytes.length + 4 + imgBuf.length + 4 + audBuf.length;
+  const out = new Uint8Array(total);
+  const dv = new DataView(out.buffer);
+  let p = 0;
+
+  for (const c of MAGIC) out[p++] = c.charCodeAt(0);
+  dv.setUint32(p, headerBytes.length, true); p += 4;
+  out.set(headerBytes, p); p += headerBytes.length;
+  dv.setUint32(p, imgBuf.length, true); p += 4;
+  out.set(imgBuf, p); p += imgBuf.length;
+  dv.setUint32(p, audBuf.length, true); p += 4;
+  out.set(audBuf, p); p += audBuf.length;
+
+  const base = (imgF.name.replace(/\.[^.]+$/, "")) || "file";
+  const blob = new Blob([out], { type: "application/x-ah" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url; a.download = base + ".ah";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+
+  $("packInfo").textContent =
+    `Готово: ${base}.ah\n` +
+    `Размер: ${(total/1024).toFixed(1)} KB\n` +
+    `Картинка: ${header.image.mime}, ${(imgBuf.length/1024).toFixed(1)} KB\n` +
+    `Звук: ${header.audio.mime}, ${(audBuf.length/1024).toFixed(1)} KB`;
+};
+
+let currentAudioURL = null, currentImgURL = null, currentAudio = null, currentImg = null;
+
+function cleanup() {
+  if (currentAudio) { currentAudio.pause(); currentAudio = null; }
+  if (currentAudioURL) { URL.revokeObjectURL(currentAudioURL); currentAudioURL = null; }
+  if (currentImgURL) { URL.revokeObjectURL(currentImgURL); currentImgURL = null; }
+  currentImg = null;
+  $("viewer").innerHTML = "";
+  $("viewInfo").textContent = "";
+  $("hint").textContent = "";
+}
+
+async function openAh(arrayBuffer, name = "file.ah") {
+  cleanup();
+  try {
+    const u8 = new Uint8Array(arrayBuffer);
+    if (u8.length < 12) throw new Error("Файл слишком мал");
+    const magic = String.fromCharCode(...u8.slice(0, 4));
+    if (magic !== MAGIC) throw new Error("Неверный magic: " + magic);
+
+    const dv = new DataView(arrayBuffer);
+    let p = 4;
+    const hLen = dv.getUint32(p, true); p += 4;
+    if (p + hLen > u8.length) throw new Error("Повреждён заголовок");
+    const header = JSON.parse(new TextDecoder().decode(u8.slice(p, p + hLen)));
+    p += hLen;
+
+    const imgLen = dv.getUint32(p, true); p += 4;
+    const imgBytes = u8.slice(p, p + imgLen); p += imgLen;
+
+    const audLen = dv.getUint32(p, true); p += 4;
+    const audBytes = u8.slice(p, p + audLen); p += audLen;
+
+    const imgMime = header.image?.mime || "image/png";
+    const audMime = header.audio?.mime || "audio/mpeg";
+
+    currentImgURL = URL.createObjectURL(new Blob([imgBytes], { type: imgMime }));
+    currentAudioURL = URL.createObjectURL(new Blob([audBytes], { type: audMime }));
+
+    const img = document.createElement("img");
+    img.src = currentImgURL;
+    img.alt = header.meta?.title || name;
+
+    const audio = new Audio(currentAudioURL);
+    if (header.loop) audio.loop = true;
+
+    currentImg = img;
+    currentAudio = audio;
+
+    img.addEventListener("click", () => {
+      if (audio.paused) {
+        audio.play().catch(() => {});
+      } else {
+        audio.pause();
+      }
+    });
+    audio.addEventListener("play", () => img.classList.add("playing"));
+    audio.addEventListener("pause", () => img.classList.remove("playing"));
+    audio.addEventListener("ended", () => img.classList.remove("playing"));
+
+    $("viewer").appendChild(img);
+    $("hint").textContent = "Клик по картинке — вкл/выкл звук";
+
+    $("viewInfo").textContent =
+      `Файл: ${name}\n` +
+      `Заголовок: ${header.meta?.title || "—"}\n` +
+      `Автор: ${header.meta?.author || "—"}\n` +
+      `Создан: ${header.created || "—"}\n` +
+      `Картинка: ${imgMime} (${(imgLen/1024).toFixed(1)} KB)\n` +
+      `Звук: ${audMime} (${(audLen/1024).toFixed(1)} KB)\n` +
+      `Loop: ${header.loop ? "да" : "нет"}`;
+
+    audio.play().catch(() => {});
+  } catch (e) {
+    $("viewer").innerHTML = `<div style="color:#f66">Ошибка: ${e.message}</div>`;
+  }
+}
+
+$("drop").onclick = () => $("ahFile").click();
+$("ahFile").onchange = async e => {
+  const f = e.target.files[0];
+  if (f) openAh(await f.arrayBuffer(), f.name);
+  e.target.value = "";
+};
+
+const drop = $("drop");
+drop.addEventListener("dragover", e => { e.preventDefault(); drop.classList.add("hover"); });
+drop.addEventListener("dragleave", () => drop.classList.remove("hover"));
+drop.addEventListener("drop", async e => {
+  e.preventDefault(); drop.classList.remove("hover");
+  const f = [...e.dataTransfer.files].find(x => x.name.toLowerCase().endsWith(".ah")) || e.dataTransfer.files[0];
+  if (f) openAh(await f.arrayBuffer(), f.name);
+});
+</script>
+</body>
+</html>
